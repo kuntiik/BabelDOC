@@ -277,12 +277,19 @@ def get_char_unicode_string(chars: list[PdfCharacter | str]) -> str:
         if chars[i].char_unicode == " ":
             continue
 
-        # 如果两个字符都是 PdfCharacter，检查间距
-        if i < len(chars) - 1 and isinstance(chars[i + 1], PdfCharacter):
-            distance = chars[i + 1].box.x - chars[i].box.x2
+        # 检查与下一个 PdfCharacter 的间距。中间可能插有占位符字符串
+        # （富文本样式标签、公式占位符），跳过它们查找下一个真实字符，
+        # 否则跨越占位符边界的换行/间距空格会被吞掉，导致两个词被拼接。
+        next_char = None
+        for j in range(i + 1, len(chars)):
+            if isinstance(chars[j], PdfCharacter):
+                next_char = chars[j]
+                break
+        if next_char is not None:
+            distance = next_char.box.x - chars[i].box.x2
             if distance >= median_distance or Layout.is_newline(  # 间距大于中位数
                 chars[i],
-                chars[i + 1],
+                next_char,
             ):  # 换行
                 unicode_chars.append(" ")  # 添加空格
 
