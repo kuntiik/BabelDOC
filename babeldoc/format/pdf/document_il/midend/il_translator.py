@@ -910,6 +910,8 @@ class ILTranslator:
                     re.IGNORECASE,
                 ).group(1)
 
+                needs_leading_space = False
+                needs_trailing_space = False
                 if isinstance(
                     placeholder.composition,
                     PdfSameStyleCharacters,
@@ -922,6 +924,20 @@ class ILTranslator:
                     comp = PdfParagraphComposition(
                         pdf_same_style_characters=placeholder.composition,
                     )
+                    # 复用原始字符时，译文中紧贴标签的空格会丢失：该空格可能
+                    # 是根据换行/间距合成的，原始字符里并不存在。补显式空格，
+                    # 否则相邻词会被拼接（例如 "Kft."+"Kővágóörs"）。
+                    original_chars = placeholder.composition.pdf_character
+                    needs_leading_space = (
+                        text[:1].isspace()
+                        and bool(original_chars)
+                        and not original_chars[0].char_unicode.isspace()
+                    )
+                    needs_trailing_space = (
+                        text[-1:].isspace()
+                        and bool(original_chars)
+                        and not original_chars[-1].char_unicode.isspace()
+                    )
                 else:
                     comp = PdfParagraphComposition()
                     comp.pdf_same_style_unicode_characters = (
@@ -933,7 +949,11 @@ class ILTranslator:
                     comp.pdf_same_style_unicode_characters.unicode = remove_placeholder(
                         text,
                     )
+                if needs_leading_space:
+                    result.append(self._space_composition(input_text.base_style))
                 result.append(comp)
+                if needs_trailing_space:
+                    result.append(self._space_composition(input_text.base_style))
 
             last_end = match.end()
 
@@ -950,6 +970,14 @@ class ILTranslator:
                 result.append(comp)
 
         return result
+
+    @staticmethod
+    def _space_composition(style) -> PdfParagraphComposition:
+        comp = PdfParagraphComposition()
+        comp.pdf_same_style_unicode_characters = PdfSameStyleUnicodeCharacters()
+        comp.pdf_same_style_unicode_characters.pdf_style = style
+        comp.pdf_same_style_unicode_characters.unicode = " "
+        return comp
 
     def pre_translate_paragraph(
         self,
