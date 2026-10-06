@@ -1345,6 +1345,11 @@ class Typesetting:
         if paragraph.first_line_indent:
             current_x += space_width * 4
         placements = []  # (original unit, x, line y, placed unit)
+        # List items: text starts at the bullet's tab stop on the first line
+        # and every continuation line hangs there too, as in the source.
+        hang = getattr(paragraph, "orig_hanging_indent", None) or 0.0
+        line_start_x = box.x
+        bullet_pending = hang > 0
         # 遍历所有排版单元
         for i, unit in enumerate(typesetting_units):
             # 计算当前单元在当前缩放下的尺寸
@@ -1352,7 +1357,7 @@ class Typesetting:
             unit_height = unit.height * scale
 
             # 跳过行首的空格
-            if current_x == box.x and unit.is_space:
+            if current_x == line_start_x and unit.is_space:
                 continue
 
             if (
@@ -1407,7 +1412,8 @@ class Typesetting:
                 )
             ):
                 # 换行
-                current_x = box.x
+                line_start_x = box.x + hang
+                current_x = line_start_x
                 if not current_line_heights:
                     return [], False
                 max_height = max(current_line_heights)
@@ -1435,6 +1441,11 @@ class Typesetting:
                 if unit.is_space:
                     line_height = max(line_height, unit_height)
                     continue
+
+            if bullet_pending and not unit.is_space and typeset_units:
+                # first text unit after the bullet: jump to the tab stop
+                current_x = max(current_x, box.x + hang)
+                bullet_pending = False
 
             # 放置当前单元
             relocated_unit = unit.relocate(current_x, current_y, scale)

@@ -1195,6 +1195,13 @@ class PdfParagraph:
             "type": "Attribute",
         },
     )
+    # Bullet-to-text offset (pt) of a list item, for a hanging indent.
+    orig_hanging_indent: float | None = field(
+        default=None,
+        metadata={
+            "type": "Attribute",
+        },
+    )
     vertical: bool | None = field(
         default=None,
         metadata={

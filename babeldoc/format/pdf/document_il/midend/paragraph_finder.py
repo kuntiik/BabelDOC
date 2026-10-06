@@ -50,6 +50,21 @@ def generate_base58_id(length: int = 5) -> str:
 
 
 
+def _hanging_indent(first_line, size: float) -> float | None:
+    """Offset from a list item's bullet to its text, if the line is one."""
+    chars = [c for c in first_line.pdf_character if c.char_unicode.strip()]
+    if len(chars) < 2:
+        return None
+    bullet, text = chars[0], chars[1]
+    if not (is_bullet_point(bullet) or bullet.char_unicode in "–—-"):
+        return None
+    # A real list item has a visible gap (tab) between bullet and text.
+    if text.box.x - bullet.box.x2 < 0.25 * size:
+        return None
+    indent = text.box.x - first_line.box.x
+    return indent if 0.3 * size < indent < 6 * size else None
+
+
 def _detect_alignment(edges: list[tuple[float, float]], eps: float) -> str:
     """Classify a paragraph from its lines' (left, right) edges.
 
@@ -174,6 +189,10 @@ class ParagraphFinder:
         if pitches and sizes:
             paragraph.orig_line_pitch_em = statistics.median(pitches) / statistics.median(
                 sizes
+            )
+        if sizes:
+            paragraph.orig_hanging_indent = _hanging_indent(
+                lines[0], statistics.median(sizes)
             )
         if sizes and len(lines) >= 2:
             paragraph.orig_align = _detect_alignment(
