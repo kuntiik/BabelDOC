@@ -176,20 +176,39 @@ class ParagraphFinder:
         ]
         if not lines:
             return
-        paragraph.orig_line_count = len(lines)
-        pitches = [
-            a.box.y - b.box.y for a, b in zip(lines, lines[1:]) if a.box.y > b.box.y
-        ]
         sizes = [
             ch.pdf_style.font_size
             for line in lines
             for ch in line.pdf_character
             if ch.pdf_style and ch.pdf_style.font_size
         ]
+        size = statistics.median(sizes) if sizes else 10.0
+        # Distinct baselines from the glyphs themselves, top to bottom. The
+        # stored lines are unreliable for this: the line splitter sometimes
+        # leaves two visual lines in one, which measured a 2.4 em "pitch" for
+        # 1.2 em text. Super/subscripts are left out.
+        ys = sorted(
+            (
+                ch.box.y
+                for line in lines
+                for ch in line.pdf_character
+                if ch.char_unicode.strip()
+                and ch.pdf_style
+                and ch.pdf_style.font_size
+                and abs(ch.pdf_style.font_size - size) < 0.15 * size
+            ),
+            reverse=True,
+        )
+        baselines: list[float] = []
+        for y in ys:
+            if not baselines or baselines[-1] - y > 0.5 * size:
+                baselines.append(y)
+        if not baselines:
+            baselines = [lines[0].box.y]
+        paragraph.orig_line_count = len(baselines)
+        pitches = [a - b for a, b in zip(baselines, baselines[1:])]
         if pitches and sizes:
-            paragraph.orig_line_pitch_em = statistics.median(pitches) / statistics.median(
-                sizes
-            )
+            paragraph.orig_line_pitch_em = statistics.median(pitches) / size
         if sizes:
             paragraph.orig_hanging_indent = _hanging_indent(
                 lines[0], statistics.median(sizes)
@@ -472,6 +491,9 @@ class ParagraphFinder:
         median_width = self.calculate_median_line_width(paragraphs)
 
         # 第五步：处理独立段落
+        self._bullet_graphics = [
+            g.box for g in [*page.pdf_form, *page.pdf_curve] if g.box is not None
+        ]
         self.process_independent_paragraphs(paragraphs, median_width)
 
         # 新增后处理：合并带行号交替的正文段落（a 正文、b 行号、c 正文 -> 合并 a 与 c，保留 b）
@@ -1034,8 +1056,7 @@ class ParagraphFinder:
             return (line_widths[mid - 1] + line_widths[mid]) / 2
         return line_widths[mid]
 
-    @staticmethod
-    def _is_list_item_start(compositions, j: int) -> bool:
+    def _is_list_item_start(self, compositions, j: int) -> bool:
         """Does line j start a new list item inside a merged paragraph?
 
         The layout model often returns a whole list as one box. Kept as one
@@ -1052,6 +1073,20 @@ class ParagraphFinder:
             return False
         sizes = [c.pdf_style.font_size for c in chars if c.pdf_style and c.pdf_style.font_size]
         size = statistics.median(sizes) if sizes else 10.0
+
+        # Picture bullet: a small image/shape just left of the line's first
+        # glyph, centred on it (PowerPoint draws bullets this way, often for
+        # nested items that share one layout box).
+        for g in getattr(self, "_bullet_graphics", []):
+            w, h = g.x2 - g.x, g.y2 - g.y
+            centre_y = (g.y + g.y2) / 2
+            if (
+                0.15 * size <= w <= 1.2 * size
+                and 0.15 * size <= h <= 1.2 * size
+                and cur.box.x - 2.5 * size <= g.x2 <= cur.box.x + 0.5
+                and cur.box.y <= centre_y <= cur.box.y2
+            ):
+                return True
 
         # "– item" / "- item": a dash followed by a visible gap (a dash that
         # merely wrapped to the line start is followed directly by a word).
