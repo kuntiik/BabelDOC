@@ -1397,8 +1397,14 @@ class Typesetting:
             ):
                 current_x += space_width * 0.5
             if use_english_line_break:
+                # Width of the rest of the word AFTER this unit. Upstream passed
+                # typesetting_units[i:], counting this unit twice (unit_width +
+                # its own width again). That makes the fit test stricter on a
+                # wide letter than on the narrow one before it, so words that
+                # start narrow broke after their first letter: "r|ozumí",
+                # "re|gionálních", "ž|e".
                 width_before_next_break_point = self._get_width_before_next_break_point(
-                    typesetting_units[i:], scale
+                    typesetting_units[i + 1 :], scale
                 )
             else:
                 width_before_next_break_point = 0
