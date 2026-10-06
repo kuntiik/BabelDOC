@@ -262,7 +262,7 @@ class ParagraphFinder:
         ]
         return statistics.median(sizes) if sizes else 0.0
 
-    def _fragment_join(self, a: PdfLine, b: PdfLine) -> str | None:
+    def _fragment_join(self, a: PdfLine, b: PdfLine, page: Page) -> str | None:
         """How line b continues line a across a layout-box boundary, if it does.
 
         The layout model sometimes cuts one line or one wrapped label into
@@ -275,13 +275,21 @@ class ParagraphFinder:
             return None
         size = max(size_a, size_b)
         ba, bb = a.box, b.box
-        # Same baseline, b starting right where a ends (no column gap).
-        if abs(ba.y - bb.y) < 0.25 * size and -0.5 * size < bb.x - ba.x2 < 0.5 * size:
-            return "same_line"
+        # Same baseline, b starting right where a ends. Justified text
+        # stretches word spaces past half an em, so allow up to one em - but
+        # never across a shape edge in the gap (a table cell border or fill).
+        if abs(ba.y - bb.y) < 0.25 * size and -0.5 * size < bb.x - ba.x2 < 1.0 * size:
+            if not self._shape_edge_between(ba.x2, bb.x, min(ba.y, bb.y), max(ba.y2, bb.y2), page):
+                return "same_line"
         # b wraps directly under a (same left edge, or same centre for centred
         # text) and continues the sentence in lowercase - a new list item or
         # legend entry starts uppercase. a may end in "." ("(e.g." wrapped).
         b_chars = [c for c in b.pdf_character if c.char_unicode.strip()]
+        # A wrapped URL or path has no spaces to re-wrap at; joined it can
+        # only shrink to one tiny line, so keep its lines apart.
+        joined = "".join(c.char_unicode for c in [*a.pdf_character, *b.pdf_character])
+        if re.search(r"://|www\.|[/\\@_]", joined):
+            return None
         same_left = abs(bb.x - ba.x) < 0.5 * size
         same_centre = abs((bb.x + bb.x2) / 2 - (ba.x + ba.x2) / 2) < 0.5 * size
         if (
@@ -293,7 +301,20 @@ class ParagraphFinder:
             return "below"
         return None
 
-    def _merge_fragmented_paragraphs(self, paragraphs: list[PdfParagraph]) -> None:
+    @staticmethod
+    def _shape_edge_between(x1: float, x2: float, y1: float, y2: float, page: Page) -> bool:
+        lo, hi = min(x1, x2), max(x1, x2)
+        for curve in page.pdf_curve:
+            box = curve.box
+            if box is None or box.y2 < y1 or box.y > y2:
+                continue
+            if lo - 0.5 <= box.x <= hi + 0.5 or lo - 0.5 <= box.x2 <= hi + 0.5:
+                return True
+        return False
+
+    def _merge_fragmented_paragraphs(
+        self, paragraphs: list[PdfParagraph], page: Page
+    ) -> None:
         def lines_of(p):
             comps = p.pdf_paragraph_composition
             if not comps or not all(c.pdf_line and c.pdf_line.box for c in comps):
@@ -313,7 +334,7 @@ class ParagraphFinder:
                     b_lines = lines_of(b)
                     if not b_lines:
                         continue
-                    mode = self._fragment_join(a_lines[-1], b_lines[0])
+                    mode = self._fragment_join(a_lines[-1], b_lines[0], page)
                     if mode is None:
                         continue
                     if mode == "same_line":
@@ -457,7 +478,7 @@ class ParagraphFinder:
         if getattr(self.translation_config, "merge_alternating_line_numbers", True):
             self.merge_alternating_line_number_paragraphs(paragraphs)
 
-        self._merge_fragmented_paragraphs(paragraphs)
+        self._merge_fragmented_paragraphs(paragraphs, page)
 
         for paragraph in paragraphs:
             self.update_paragraph_data(paragraph, update_unicode=True)
