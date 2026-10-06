@@ -74,6 +74,16 @@ $text_to_translate"""
 )
 
 
+
+class _FormulaToken(str):
+    """A formula placeholder in the translate input, carrying the formula's
+    first glyph so space detection can measure the gap up to the formula."""
+
+    def __new__(cls, text: str, formula_chars):
+        token = super().__new__(cls, text)
+        token.first_char = formula_chars[0] if formula_chars else None
+        return token
+
 class RichTextPlaceholder:
     def __init__(
         self,
@@ -656,7 +666,12 @@ class ILTranslator:
                 placeholders.append(formula_placeholder)
                 # 公式只需要一个占位符，所以 id+1
                 placeholder_id = formula_placeholder.id + 1
-                chars.extend(formula_placeholder.placeholder)
+                chars.append(
+                    _FormulaToken(
+                        formula_placeholder.placeholder,
+                        composition.pdf_formula.pdf_character,
+                    )
+                )
             elif composition.pdf_character:
                 chars.append(composition.pdf_character)
             elif composition.pdf_same_style_characters:

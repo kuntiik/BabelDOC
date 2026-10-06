@@ -72,3 +72,25 @@ def test_no_double_space_with_explicit_space_char() -> None:
 def test_trailing_placeholder_no_space() -> None:
     chars = _word("ab", 0) + ["</style>"]
     assert get_char_unicode_string(chars) == "ab</style>"
+
+
+def test_formula_placeholder_measures_to_formula_not_past_it() -> None:
+    # "0,1 μm" where "1 μ" is detected as a formula: the comma touches the
+    # formula, so no space may be synthesized between them. Measuring past
+    # the placeholder to "m" spanned the formula's width and produced "0, ".
+    from babeldoc.format.pdf.document_il.midend.il_translator import _FormulaToken
+
+    zero, comma = _char("0", 0), _char(",", 10)
+    formula = [_char("1", 20), _char(" ", 30), _char("μ", 40)]
+    m = _char("m", 50)
+    chars = [zero, comma, _FormulaToken("{v1}", formula), m]
+    assert get_char_unicode_string(chars) == "0,{v1}m"
+
+
+def test_formula_placeholder_after_word_gap_keeps_space() -> None:
+    from babeldoc.format.pdf.document_il.midend.il_translator import _FormulaToken
+
+    word = _word("de", 0)
+    formula = [_char("x", 50)]  # 30pt gap before the formula
+    chars = [*word, _FormulaToken("{v1}", formula)]
+    assert get_char_unicode_string(chars) == "de {v1}"

@@ -285,6 +285,14 @@ def get_char_unicode_string(chars: list[PdfCharacter | str]) -> str:
             if isinstance(chars[j], PdfCharacter):
                 next_char = chars[j]
                 break
+            # A formula placeholder stands in for real glyphs: measure to the
+            # formula's first glyph, not past it. Skipping it measured across
+            # the whole formula, so "0,1 μm" (formula "1 μ") always got a
+            # space: "0, 1 μm", "13443- 2".
+            formula_first = getattr(chars[j], "first_char", None)
+            if formula_first is not None:
+                next_char = formula_first
+                break
         if next_char is not None:
             distance = next_char.box.x - chars[i].box.x2
             if distance >= median_distance or Layout.is_newline(  # 间距大于中位数
