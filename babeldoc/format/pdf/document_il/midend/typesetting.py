@@ -969,6 +969,7 @@ class Typesetting:
         min_scale = 0.1
         expand_space_flag = 0
         single_line = getattr(paragraph, "orig_line_count", 2) == 1
+        align = self._effective_alignment(paragraph, page, box)
         expansions = (
             ((0.9, "right"), (0.75, "down"))
             if single_line
@@ -986,6 +987,7 @@ class Typesetting:
                     line_skip,
                     paragraph,
                     use_english_line_break,
+                    align,
                 )
 
                 # 如果所有单元都放得下
@@ -1286,6 +1288,7 @@ class Typesetting:
         line_skip: float,
         paragraph: il_version_1.PdfParagraph,
         use_english_line_break: bool = True,
+        align: str | None = None,
     ) -> tuple[list[TypesettingUnit], bool]:
         """布局排版单元。
 
@@ -1341,6 +1344,7 @@ class Typesetting:
         line_ys = [current_y]
         if paragraph.first_line_indent:
             current_x += space_width * 4
+        placements = []  # (original unit, x, line y, placed unit)
         # 遍历所有排版单元
         for i, unit in enumerate(typesetting_units):
             # 计算当前单元在当前缩放下的尺寸
@@ -1435,6 +1439,7 @@ class Typesetting:
             # 放置当前单元
             relocated_unit = unit.relocate(current_x, current_y, scale)
             typeset_units.append(relocated_unit)
+            placements.append((unit, current_x, current_y, relocated_unit))
 
             # 添加当前单元的高度到当前行高度列表
             if not unit.is_space:
@@ -1448,7 +1453,69 @@ class Typesetting:
 
             last_unit = relocated_unit
 
+        if align in ("center", "right", "justify") and not self.is_cjk:
+            typeset_units = self._align_lines(placements, box, scale, align)
         return typeset_units, all_units_fit
+
+    @staticmethod
+    def _align_lines(placements, box: Box, scale: float, align: str):
+        """Re-place laid-out lines: centre, right-align or justify them.
+
+        Upstream set every line flush left, so centred titles and justified
+        body text lost their shape. Units are re-relocated from the
+        originals (relocating a placed unit would scale it twice).
+        """
+        lines: dict[float, list] = {}
+        for placement in placements:
+            lines.setdefault(placement[2], []).append(placement)
+        ordered = sorted(lines.items(), key=lambda kv: -kv[0])
+        result = []
+        for index, (_, line) in enumerate(ordered):
+            visible = [p for p in line if not p[0].is_space]
+            if not visible:
+                result.extend(p[3] for p in line)
+                continue
+            slack = box.x2 - max(p[3].box.x2 for p in visible)
+            shifts = [0.0] * len(line)
+            if slack <= 0:
+                pass  # an overflowing line stays where it is
+            elif align == "center":
+                shifts = [slack / 2] * len(line)
+            elif align == "right":
+                shifts = [slack] * len(line)
+            elif index < len(ordered) - 1 and 0 < slack < 0.25 * (box.x2 - box.x):
+                last_visible = line.index(visible[-1])
+                gaps = [
+                    i for i, p in enumerate(line[:last_visible]) if p[0].is_space and i > 0
+                ]
+                if gaps:
+                    per_gap = slack / len(gaps)
+                    passed = 0
+                    for i in range(len(line)):
+                        shifts[i] = passed * per_gap
+                        if i in gaps:
+                            passed += 1
+            for (unit, x, y, placed), dx in zip(line, shifts, strict=True):
+                result.append(unit.relocate(x + dx, y, scale) if dx else placed)
+        return result
+
+    def _effective_alignment(self, paragraph, page, box: Box) -> str | None:
+        align = getattr(paragraph, "orig_align", None)
+        if align or box is None:
+            return align
+        # One-line paragraph: no edges to compare. Centre it when the
+        # original sat centred inside a shape (a title in a panel or box).
+        if getattr(paragraph, "orig_line_count", None) != 1:
+            return None
+        center = (box.x + box.x2) / 2
+        for container in self._containers(box, page):
+            c_box = container.box
+            width = c_box.x2 - c_box.x
+            if width - (box.x2 - box.x) < 0.1 * width:
+                continue
+            if abs((c_box.x + c_box.x2) / 2 - center) < 0.03 * width:
+                return "center"
+        return None
 
     def create_typesetting_units(
         self,

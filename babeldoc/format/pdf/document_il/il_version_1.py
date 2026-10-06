@@ -1188,6 +1188,13 @@ class PdfParagraph:
             "type": "Attribute",
         },
     )
+    # left / center / right / justify, detected from the source line edges.
+    orig_align: str | None = field(
+        default=None,
+        metadata={
+            "type": "Attribute",
+        },
+    )
     vertical: bool | None = field(
         default=None,
         metadata={

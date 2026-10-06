@@ -49,6 +49,30 @@ def generate_base58_id(length: int = 5) -> str:
     return "".join(random.choice(BASE58_ALPHABET) for _ in range(length))
 
 
+
+def _detect_alignment(edges: list[tuple[float, float]], eps: float) -> str:
+    """Classify a paragraph from its lines' (left, right) edges.
+
+    The first line may be indented and the last line is short in justified
+    text, so they are excluded where they would mislead.
+    """
+    lefts = [x for x, _ in edges]
+    rights = [x2 for _, x2 in edges]
+    centers = [(x + x2) / 2 for x, x2 in edges]
+    left = min(lefts)
+    right = max(rights)
+    left_aligned = all(abs(x - left) < eps for x in lefts[1:])
+    if not left_aligned and max(centers) - min(centers) < eps:
+        return "center"
+    if not left_aligned and all(abs(x2 - right) < eps for x2 in rights):
+        return "right"
+    # Justified needs at least two full lines to tell it from ragged text
+    # whose first line happens to end at the paragraph's widest point.
+    body = rights[:-1]
+    if left_aligned and len(body) >= 2 and all(abs(x2 - right) < eps for x2 in body):
+        return "justify"
+    return "left"
+
 class ParagraphFinder:
     stage_name = "Parse Paragraphs"
 
@@ -150,6 +174,11 @@ class ParagraphFinder:
         if pitches and sizes:
             paragraph.orig_line_pitch_em = statistics.median(pitches) / statistics.median(
                 sizes
+            )
+        if sizes and len(lines) >= 2:
+            paragraph.orig_align = _detect_alignment(
+                [(line.box.x, line.box.x2) for line in lines],
+                0.6 * statistics.median(sizes),
             )
 
     def update_paragraph_data(self, paragraph: PdfParagraph, update_unicode=False):

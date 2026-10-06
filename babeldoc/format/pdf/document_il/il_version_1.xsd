@@ -154,6 +154,7 @@
       <xs:attribute name="optimal_scale" type="xs:float"/>
       <xs:attribute name="orig_line_count" type="xs:int"/>
       <xs:attribute name="orig_line_pitch_em" type="xs:float"/>
+      <xs:attribute name="orig_align" type="xs:string"/>
       <xs:attribute name="vertical" type="xs:boolean"/>
       <xs:attribute name="FirstLineIndent" type="xs:boolean"/>
       <xs:attribute name="debug_id" type="xs:string"/>
