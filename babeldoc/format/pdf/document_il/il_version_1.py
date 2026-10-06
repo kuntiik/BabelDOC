@@ -1173,6 +1173,21 @@ class PdfParagraph:
             "type": "Attribute",
         },
     )
+    # Source line count and median line pitch (in em), recorded by the
+    # paragraph finder so typesetting can keep the original leading and
+    # treat one-line titles/cells differently from body text.
+    orig_line_count: int | None = field(
+        default=None,
+        metadata={
+            "type": "Attribute",
+        },
+    )
+    orig_line_pitch_em: float | None = field(
+        default=None,
+        metadata={
+            "type": "Attribute",
+        },
+    )
     vertical: bool | None = field(
         default=None,
         metadata={

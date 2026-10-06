@@ -968,6 +968,12 @@ class Typesetting:
         line_skip = 1.50 if self.is_cjk else 1.3
         min_scale = 0.1
         expand_space_flag = 0
+        single_line = getattr(paragraph, "orig_line_count", 2) == 1
+        expansions = (
+            ((0.9, "right"), (0.75, "down"))
+            if single_line
+            else ((0.9, "down"), (0.9, "right"))
+        )
         final_typeset_units = None
 
         while scale >= min_scale:
@@ -1014,52 +1020,27 @@ class Typesetting:
             else:
                 scale -= 0.1
 
-            if scale < 0.7:
-                space_expanded = False  # 标记是否成功扩展了空间
-
-                if expand_space_flag == 0:
-                    # 尝试向下扩展
-                    try:
-                        min_y = self.get_max_bottom_space(box, page) + 2
-                        if min_y < box.y:
-                            expanded_box = Box(x=box.x, y=min_y, x2=box.x2, y2=box.y2)
-                            box = expanded_box
-                            if apply_layout:
-                                # 更新段落的边界框
-                                paragraph.box = expanded_box
-                            space_expanded = True
-                    except Exception:
-                        pass
-                    expand_space_flag = 1
-
-                    # 只有成功扩展空间时才 continue，否则继续减小 scale
-                    if space_expanded:
-                        continue
-
-                elif expand_space_flag == 1:
-                    # 尝试向右扩展
-                    try:
-                        max_x = self.get_max_right_space(box, page) - 5
-                        if max_x > box.x2:
-                            expanded_box = Box(x=box.x, y=box.y, x2=max_x, y2=box.y2)
-                            box = expanded_box
-                            if apply_layout:
-                                # 更新段落的边界框
-                                paragraph.box = expanded_box
-                            space_expanded = True
-                    except Exception:
-                        pass
-                    expand_space_flag = 2
-
-                    # 只有成功扩展空间时才 continue，否则继续减小 scale
-                    if space_expanded:
-                        continue
-
-                # 只有在扩展尝试阶段 (expand_space_flag < 2) 且扩展失败时才重置 scale
-                # 当 expand_space_flag >= 2 时，说明已经尝试过所有扩展，应该继续正常的 scale 减小
-                if expand_space_flag < 2:
-                    # 如果无法扩展空间，重置 scale 并继续循环
-                    scale = 1.0
+            # Try growing the box into free space before shrinking text much.
+            # Upstream waited until scale < 0.7 and then kept that scale even
+            # after growing the box, leaving random paragraphs at ~0.65x.
+            # A one-line original (title, footer, table cell) first grows
+            # sideways and only wraps much later: wrapping "Strana 41 / 123"
+            # onto two lines looks worse than a slightly smaller font.
+            if expand_space_flag < len(expansions) and (
+                scale < expansions[expand_space_flag][0]
+            ):
+                direction = expansions[expand_space_flag][1]
+                expand_space_flag += 1
+                try:
+                    expanded_box = self._expanded_box(box, page, direction)
+                except Exception:
+                    expanded_box = None
+                if expanded_box is not None:
+                    box = expanded_box
+                    if apply_layout:
+                        paragraph.box = expanded_box
+                    scale = initial_scale
+                    continue
 
         # 如果仍然放不下，尝试去除英文换行限制
         if use_english_line_break:
@@ -1428,7 +1409,15 @@ class Typesetting:
                 max_height = max(current_line_heights)
                 mode_height = statistics.mode(current_line_heights)
 
-                current_y -= max(mode_height * line_skip, max_height * 1.05)
+                pitch_em = getattr(paragraph, "orig_line_pitch_em", None)
+                if pitch_em and not self.is_cjk:
+                    # Keep the original leading. A fixed 1.3x the glyph box
+                    # (~1.45 em for Arial) made translations ~25% taller than
+                    # Word's ~1.15 em single spacing: overflow, then shrink.
+                    advance = min(max(pitch_em, 1.0), 2.0) * font_size * scale
+                    current_y -= max(advance, max_height * 0.95)
+                else:
+                    current_y -= max(mode_height * line_skip, max_height * 1.05)
                 line_ys.append(current_y)
                 line_height = 0.0
                 current_line_heights = []  # 清空当前行高度列表
@@ -1585,6 +1574,17 @@ class Typesetting:
                 )
         return composition
 
+    def _expanded_box(self, box: Box, page, direction: str) -> Box | None:
+        if direction == "down":
+            min_y = self.get_max_bottom_space(box, page) + 2
+            if min_y < box.y:
+                return Box(x=box.x, y=min_y, x2=box.x2, y2=box.y2)
+        else:
+            max_x = self.get_max_right_space(box, page) - 5
+            if max_x > box.x2:
+                return Box(x=box.x, y=box.y, x2=max_x, y2=box.y2)
+        return None
+
     def get_max_right_space(self, current_box: Box, page) -> float:
         """获取段落右侧最大可用空间
 
@@ -1618,8 +1618,58 @@ class Typesetting:
                 figure.box.y >= current_box.y2 or figure.box.y2 <= current_box.y
             ):
                 max_x = min(max_x, figure.box.x)
+        # Vector shapes (table cell borders) bound the box too; upstream
+        # ignored them, so text could spill across a cell border.
+        for curve in self._obstacle_curves(current_box, page):
+            if curve.box.x > current_box.x and not (
+                curve.box.y >= current_box.y2 or curve.box.y2 <= current_box.y
+            ):
+                max_x = min(max_x, curve.box.x)
+        # Nor may it leave the shape it sits in (a coloured panel, a cell).
+        for container in self._containers(current_box, page):
+            if container.box.x2 > current_box.x2:
+                max_x = min(max_x, container.box.x2 - 2)
 
         return max_x
+
+    @staticmethod
+    def _containers(current_box: Box, page):
+        """Shapes/images the paragraph sits inside (its background)."""
+        for item in [*page.pdf_curve, *page.pdf_form]:
+            box = item.box
+            if box is None:
+                continue
+            if (
+                box.x <= current_box.x + 1
+                and box.x2 >= current_box.x2 - 1
+                and box.y <= current_box.y + 1
+                and box.y2 >= current_box.y2 - 1
+            ):
+                yield item
+
+    @staticmethod
+    def _obstacle_curves(current_box: Box, page):
+        """Vector shapes, images and detected figures/tables a box may not
+        grow into. Upstream checked only paragraphs, chars and pdf_figure,
+        so text grew across table borders and under pictures (which are
+        drawn on top of it)."""
+        cx = (current_box.x + current_box.x2) / 2
+        cy = (current_box.y + current_box.y2) / 2
+        candidates = [*page.pdf_curve, *page.pdf_form]
+        candidates += [
+            layout
+            for layout in page.page_layout
+            if layout.class_name in ("figure", "table")
+        ]
+        for item in candidates:
+            box = item.box
+            if box is None:
+                continue
+            # A shape around the paragraph (cell fill, shaded box, page
+            # background, its own table) is its background, not an obstacle.
+            if box.x <= cx <= box.x2 and box.y <= cy <= box.y2:
+                continue
+            yield item
 
     def get_max_bottom_space(self, current_box: Box, page: il_version_1.Page) -> float:
         """获取段落下方最大可用空间
@@ -1654,6 +1704,14 @@ class Typesetting:
                 figure.box.x >= current_box.x2 or figure.box.x2 <= current_box.x
             ):
                 min_y = max(min_y, figure.box.y2)
+        for curve in self._obstacle_curves(current_box, page):
+            if curve.box.y2 < current_box.y and not (
+                curve.box.x >= current_box.x2 or curve.box.x2 <= current_box.x
+            ):
+                min_y = max(min_y, curve.box.y2)
+        for container in self._containers(current_box, page):
+            if container.box.y < current_box.y:
+                min_y = max(min_y, container.box.y + 2)
 
         return min_y
 

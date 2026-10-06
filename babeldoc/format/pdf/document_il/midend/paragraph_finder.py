@@ -122,6 +122,36 @@ class ParagraphFinder:
                 )
             )
 
+    @staticmethod
+    def _record_original_lines(paragraph: PdfParagraph) -> None:
+        """Remember the source line count and leading for typesetting.
+
+        Typesetting only sees the translated text, so without this it can't
+        tell a one-line title from a body paragraph, and sets every
+        paragraph at a fixed leading instead of the document's own.
+        """
+        lines = [
+            c.pdf_line
+            for c in paragraph.pdf_paragraph_composition
+            if c.pdf_line and c.pdf_line.box and c.pdf_line.pdf_character
+        ]
+        if not lines:
+            return
+        paragraph.orig_line_count = len(lines)
+        pitches = [
+            a.box.y - b.box.y for a, b in zip(lines, lines[1:]) if a.box.y > b.box.y
+        ]
+        sizes = [
+            ch.pdf_style.font_size
+            for line in lines
+            for ch in line.pdf_character
+            if ch.pdf_style and ch.pdf_style.font_size
+        ]
+        if pitches and sizes:
+            paragraph.orig_line_pitch_em = statistics.median(pitches) / statistics.median(
+                sizes
+            )
+
     def update_paragraph_data(self, paragraph: PdfParagraph, update_unicode=False):
         if not paragraph.pdf_paragraph_composition:
             return
@@ -149,6 +179,7 @@ class ParagraphFinder:
             paragraph.unicode = get_char_unicode_string(chars)
         if not chars:
             return
+        self._record_original_lines(paragraph)
         # 更新边界框
         min_x = min(char.visual_bbox.box.x for char in chars)
         min_y = min(char.visual_bbox.box.y for char in chars)

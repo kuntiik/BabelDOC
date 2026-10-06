@@ -100,6 +100,8 @@ PDFParagraph =
     attribute unicode { xsd:string },
     attribute scale { xsd:float }?,
     attribute optimal_scale { xsd:float }?,
+    attribute orig_line_count { xsd:int }?,
+    attribute orig_line_pitch_em { xsd:float }?,
     attribute vertical { xsd:boolean }?,
     attribute FirstLineIndent { xsd:boolean }?,
     attribute debug_id { xsd:string }?,
