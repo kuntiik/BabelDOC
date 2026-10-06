@@ -278,16 +278,16 @@ class ParagraphFinder:
         # Same baseline, b starting right where a ends (no column gap).
         if abs(ba.y - bb.y) < 0.25 * size and -0.5 * size < bb.x - ba.x2 < 0.5 * size:
             return "same_line"
-        # b wraps directly under a with the same left edge and continues the
-        # sentence in lowercase - not a new list item or legend entry.
+        # b wraps directly under a (same left edge, or same centre for centred
+        # text) and continues the sentence in lowercase - a new list item or
+        # legend entry starts uppercase. a may end in "." ("(e.g." wrapped).
         b_chars = [c for c in b.pdf_character if c.char_unicode.strip()]
-        a_chars = [c for c in a.pdf_character if c.char_unicode.strip()]
+        same_left = abs(bb.x - ba.x) < 0.5 * size
+        same_centre = abs((bb.x + bb.x2) / 2 - (ba.x + ba.x2) / 2) < 0.5 * size
         if (
             b_chars
-            and a_chars
             and b_chars[0].char_unicode.islower()
-            and a_chars[-1].char_unicode not in ".!?:;"
-            and abs(bb.x - ba.x) < 0.5 * size
+            and (same_left or same_centre)
             and 0 <= ba.y - bb.y2 < 0.6 * size
         ):
             return "below"
