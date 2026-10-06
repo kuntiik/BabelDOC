@@ -1302,7 +1302,13 @@ class ActiveILCreater:
                 bbox,
             )
 
-        if char.matrix[0] == 0 and char.matrix[3] == 0:
+        # Rotated (90°) text has a ≈ d ≈ 0, but producers such as PowerPoint
+        # write float noise (e.g. -4.4e-8) instead of an exact zero. Treating
+        # that as horizontal makes the paragraph get translated and re-set
+        # horizontally into a one-glyph-wide box: one letter per line.
+        a, b, c, d = char.matrix[:4]
+        scale = max(abs(b), abs(c), 1e-9)
+        if abs(a) <= 1e-3 * scale and abs(d) <= 1e-3 * scale:
             vertical = True
             visual_bbox = il_version_1.Box(
                 x=char.bbox[0] - descent,
@@ -1319,9 +1325,16 @@ class ActiveILCreater:
                 y2=char.bbox[3] + descent,
             )
         visual_bbox = il_version_1.VisualBbox(box=visual_bbox)
+        # pdfminer sizes a char by its bbox height. For 90°-rotated text that
+        # height is the glyph's advance ("M" wide, "i" narrow), so passthrough
+        # re-renders each letter at a different, wrong size. Rotated, the
+        # font size is the bbox width (descent..ascent box of height = size).
+        font_size = char.size
+        if vertical:
+            font_size = char.bbox[2] - char.bbox[0]
         pdf_style = il_version_1.PdfStyle(
             font_id=char.aw_font_id,
-            font_size=char.size,
+            font_size=font_size,
             graphic_state=gs,
         )
 

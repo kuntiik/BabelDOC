@@ -154,7 +154,9 @@ class ParagraphFinder:
         max_x = max(char.visual_bbox.box.x2 for char in chars)
         max_y = max(char.visual_bbox.box.y2 for char in chars)
         paragraph.box = Box(min_x, min_y, max_x, max_y)
-        paragraph.vertical = chars[0].vertical
+        # Any rotated char makes the whole paragraph untranslatable as-is:
+        # vertical paragraphs are passed through with their original glyphs.
+        paragraph.vertical = any(c.vertical for c in chars)
         paragraph.xobj_id = chars[0].xobj_id
 
         paragraph.first_line_indent = False
