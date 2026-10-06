@@ -87,6 +87,23 @@ LINE_BREAK_REGEX = regex.compile(
 )
 
 
+
+_FILL_RE = re.compile(
+    r"((?:[\d.]+\s+){0,3}[\d.]+)\s+(rg|g|sc|scn)\b"
+)
+
+
+def _is_white_fill(curve) -> bool:
+    """True for a fill-only shape whose last fill colour is (near) white."""
+    if not curve.fill_background or curve.stroke_path:
+        return False
+    ops = (curve.graphic_state.passthrough_per_char_instruction or "") if curve.graphic_state else ""
+    matches = _FILL_RE.findall(ops)
+    if not matches:
+        return False
+    values = [float(v) for v in matches[-1][0].split()]
+    return bool(values) and all(v >= 0.97 for v in values)
+
 class TypesettingUnit:
     def __str__(self):
         return self.try_get_unicode() or ""
@@ -1498,7 +1515,7 @@ class Typesetting:
                 shifts = [slack / 2] * len(line)
             elif align == "right":
                 shifts = [slack] * len(line)
-            elif index < len(ordered) - 1 and 0 < slack < 0.25 * (box.x2 - box.x):
+            elif index < len(ordered) - 1 and 0 < slack < 0.4 * (box.x2 - box.x):
                 last_visible = line.index(visible[-1])
                 # The gap after a list bullet is a tab stop, not a word space.
                 first_text = (
@@ -1711,7 +1728,9 @@ class Typesetting:
         # Vector shapes (table cell borders) bound the box too; upstream
         # ignored them, so text could spill across a cell border.
         for curve in self._obstacle_curves(current_box, page):
-            if curve.box.x > current_box.x and not (
+            # Only shapes beyond the box's right edge block it; one already
+            # overlapping the text is decoration behind it.
+            if curve.box.x >= current_box.x2 - 1 and not (
                 curve.box.y >= current_box.y2 or curve.box.y2 <= current_box.y
             ):
                 max_x = min(max_x, curve.box.x)
@@ -1724,10 +1743,16 @@ class Typesetting:
 
     @staticmethod
     def _containers(current_box: Box, page):
-        """Shapes/images the paragraph sits inside (its background)."""
+        """Shapes/images the paragraph sits inside (its background).
+
+        A white-filled frame (PowerPoint's invisible text box) is not a
+        visible panel and must not hold the text in.
+        """
         for item in [*page.pdf_curve, *page.pdf_form]:
             box = item.box
             if box is None:
+                continue
+            if isinstance(item, il_version_1.PdfCurve) and _is_white_fill(item):
                 continue
             if (
                 box.x <= current_box.x + 1
@@ -1795,7 +1820,7 @@ class Typesetting:
             ):
                 min_y = max(min_y, figure.box.y2)
         for curve in self._obstacle_curves(current_box, page):
-            if curve.box.y2 < current_box.y and not (
+            if curve.box.y2 <= current_box.y + 1 and not (
                 curve.box.x >= current_box.x2 or curve.box.x2 <= current_box.x
             ):
                 min_y = max(min_y, curve.box.y2)
