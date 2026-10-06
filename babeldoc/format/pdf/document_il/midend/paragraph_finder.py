@@ -74,7 +74,9 @@ def _detect_alignment(edges: list[tuple[float, float]], eps: float) -> str:
     lefts = [x for x, _ in edges]
     rights = [x2 for _, x2 in edges]
     centers = [(x + x2) / 2 for x, x2 in edges]
-    left = min(lefts)
+    # The first line may be indented or hang out with a bullet; the body
+    # lines alone define the left edge.
+    left = min(lefts[1:]) if len(lefts) > 1 else lefts[0]
     right = max(rights)
     left_aligned = all(abs(x - left) < eps for x in lefts[1:])
     if not left_aligned and max(centers) - min(centers) < eps:
@@ -304,10 +306,17 @@ class ParagraphFinder:
         # text) and continues the sentence in lowercase - a new list item or
         # legend entry starts uppercase. a may end in "." ("(e.g." wrapped).
         b_chars = [c for c in b.pdf_character if c.char_unicode.strip()]
-        # A wrapped URL or path has no spaces to re-wrap at; joined it can
-        # only shrink to one tiny line, so keep its lines apart.
-        joined = "".join(c.char_unicode for c in [*a.pdf_character, *b.pdf_character])
-        if re.search(r"://|www\.|[/\\@_]", joined):
+        # A URL or path wrapped at this boundary has no spaces to re-wrap at;
+        # joined it can only shrink to one tiny line, so keep it apart. Only
+        # the words meeting at the join count: a slash elsewhere ("DGS/EA4")
+        # must not block a footnote's continuation, or its first line gets
+        # translated as a complete sentence and the second one repeats it.
+        a_text = "".join(c.char_unicode for c in a.pdf_character).rstrip()
+        b_text = "".join(c.char_unicode for c in b.pdf_character).lstrip()
+        boundary = (a_text.split(" ")[-1] if a_text else "") + (
+            b_text.split(" ")[0] if b_text else ""
+        )
+        if re.search(r"://|www\.|[/\\@_]", boundary):
             return None
         same_left = abs(bb.x - ba.x) < 0.5 * size
         same_centre = abs((bb.x + bb.x2) / 2 - (ba.x + ba.x2) / 2) < 0.5 * size

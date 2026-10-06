@@ -1465,11 +1465,15 @@ class Typesetting:
             last_unit = relocated_unit
 
         if align in ("center", "right", "justify") and not self.is_cjk:
-            typeset_units = self._align_lines(placements, box, scale, align)
+            typeset_units = self._align_lines(
+                placements, box, scale, align, keep_bullet_gap=hang > 0
+            )
         return typeset_units, all_units_fit
 
     @staticmethod
-    def _align_lines(placements, box: Box, scale: float, align: str):
+    def _align_lines(
+        placements, box: Box, scale: float, align: str, keep_bullet_gap: bool = False
+    ):
         """Re-place laid-out lines: centre, right-align or justify them.
 
         Upstream set every line flush left, so centred titles and justified
@@ -1496,8 +1500,14 @@ class Typesetting:
                 shifts = [slack] * len(line)
             elif index < len(ordered) - 1 and 0 < slack < 0.25 * (box.x2 - box.x):
                 last_visible = line.index(visible[-1])
+                # The gap after a list bullet is a tab stop, not a word space.
+                first_text = (
+                    line.index(visible[1]) if keep_bullet_gap and index == 0 and len(visible) > 1 else 0
+                )
                 gaps = [
-                    i for i, p in enumerate(line[:last_visible]) if p[0].is_space and i > 0
+                    i
+                    for i, p in enumerate(line[:last_visible])
+                    if p[0].is_space and i > 0 and i > first_text
                 ]
                 if gaps:
                     per_gap = slack / len(gaps)
