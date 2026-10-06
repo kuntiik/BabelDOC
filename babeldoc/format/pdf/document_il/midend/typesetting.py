@@ -1522,7 +1522,9 @@ class Typesetting:
         for container in self._containers(box, page):
             c_box = container.box
             width = c_box.x2 - c_box.x
-            if width - (box.x2 - box.x) < 0.1 * width:
+            # Only a clearly narrower line can tell centred from left-aligned:
+            # a near-full-width left-aligned subtitle is "centred" by accident.
+            if box.x2 - box.x > 0.7 * width:
                 continue
             if abs((c_box.x + c_box.x2) / 2 - center) < 0.03 * width:
                 return "center"
