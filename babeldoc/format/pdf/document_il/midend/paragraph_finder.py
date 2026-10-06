@@ -240,16 +240,101 @@ class ParagraphFinder:
         paragraph.xobj_id = chars[0].xobj_id
 
         paragraph.first_line_indent = False
+        first_line = (
+            paragraph.pdf_paragraph_composition[0].pdf_line
+            if paragraph.pdf_paragraph_composition
+            else None
+        )
+        # Upstream flagged an indent at > 1pt, which glyph side bearings
+        # alone exceed ("1" vs "v"), and typesetting then indents the
+        # translation by ~2 em. Require half an em.
+        if first_line and first_line.pdf_character:
+            size = self._line_size(first_line) or 10.0
+            if first_line.pdf_character[0].visual_bbox.box.x - paragraph.box.x > 0.5 * size:
+                paragraph.first_line_indent = True
+
+    @staticmethod
+    def _line_size(line: PdfLine) -> float:
+        sizes = [
+            c.pdf_style.font_size
+            for c in line.pdf_character
+            if c.pdf_style and c.pdf_style.font_size and c.char_unicode.strip()
+        ]
+        return statistics.median(sizes) if sizes else 0.0
+
+    def _fragment_join(self, a: PdfLine, b: PdfLine) -> str | None:
+        """How line b continues line a across a layout-box boundary, if it does.
+
+        The layout model sometimes cuts one line or one wrapped label into
+        several boxes ("U konzumentu Ma" | "gnesie Red byl ..." | "."), and
+        each box became its own paragraph: translated as a fragment and set
+        at its own size.
+        """
+        size_a, size_b = self._line_size(a), self._line_size(b)
+        if not size_a or not size_b or not 0.8 < size_a / size_b < 1.25:
+            return None
+        size = max(size_a, size_b)
+        ba, bb = a.box, b.box
+        # Same baseline, b starting right where a ends (no column gap).
+        if abs(ba.y - bb.y) < 0.25 * size and -0.5 * size < bb.x - ba.x2 < 0.5 * size:
+            return "same_line"
+        # b wraps directly under a with the same left edge and continues the
+        # sentence in lowercase - not a new list item or legend entry.
+        b_chars = [c for c in b.pdf_character if c.char_unicode.strip()]
+        a_chars = [c for c in a.pdf_character if c.char_unicode.strip()]
         if (
-            paragraph.pdf_paragraph_composition
-            and paragraph.pdf_paragraph_composition[0].pdf_line
-            and paragraph.pdf_paragraph_composition[0]
-            .pdf_line.pdf_character[0]
-            .visual_bbox.box.x
-            - paragraph.box.x
-            > 1
+            b_chars
+            and a_chars
+            and b_chars[0].char_unicode.islower()
+            and a_chars[-1].char_unicode not in ".!?:;"
+            and abs(bb.x - ba.x) < 0.5 * size
+            and 0 <= ba.y - bb.y2 < 0.6 * size
         ):
-            paragraph.first_line_indent = True
+            return "below"
+        return None
+
+    def _merge_fragmented_paragraphs(self, paragraphs: list[PdfParagraph]) -> None:
+        def lines_of(p):
+            comps = p.pdf_paragraph_composition
+            if not comps or not all(c.pdf_line and c.pdf_line.box for c in comps):
+                return None
+            return [c.pdf_line for c in comps]
+
+        merged = True
+        while merged:
+            merged = False
+            for a in paragraphs:
+                a_lines = lines_of(a)
+                if not a_lines or a.vertical:
+                    continue
+                for j, b in enumerate(paragraphs):
+                    if b is a or b.vertical or b.xobj_id != a.xobj_id:
+                        continue
+                    b_lines = lines_of(b)
+                    if not b_lines:
+                        continue
+                    mode = self._fragment_join(a_lines[-1], b_lines[0])
+                    if mode is None:
+                        continue
+                    if mode == "same_line":
+                        joined = PdfLine(
+                            box=a_lines[-1].box,
+                            pdf_character=a_lines[-1].pdf_character
+                            + b_lines[0].pdf_character,
+                        )
+                        self.update_line_data(joined)
+                        new_lines = [*a_lines[:-1], joined, *b_lines[1:]]
+                    else:
+                        new_lines = [*a_lines, *b_lines]
+                    a.pdf_paragraph_composition = [
+                        PdfParagraphComposition(pdf_line=line) for line in new_lines
+                    ]
+                    self.update_paragraph_data(a, update_unicode=True)
+                    del paragraphs[j]
+                    merged = True
+                    break
+                if merged:
+                    break
 
     def update_line_data(self, line: PdfLine):
         min_x = min(char.visual_bbox.box.x for char in line.pdf_character)
@@ -371,6 +456,8 @@ class ParagraphFinder:
         # 新增后处理：合并带行号交替的正文段落（a 正文、b 行号、c 正文 -> 合并 a 与 c，保留 b）
         if getattr(self.translation_config, "merge_alternating_line_numbers", True):
             self.merge_alternating_line_number_paragraphs(paragraphs)
+
+        self._merge_fragmented_paragraphs(paragraphs)
 
         for paragraph in paragraphs:
             self.update_paragraph_data(paragraph, update_unicode=True)
