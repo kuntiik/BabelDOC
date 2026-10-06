@@ -107,6 +107,9 @@ if TYPE_CHECKING:
 LAZY_PASSTHROUGH_RENDER_EVENT_THRESHOLD = 256
 
 
+_BOLD_NAME = re.compile(r"bold|black|heavy|semibold|demi")
+_ITALIC_NAME = re.compile(r"italic|oblique")
+
 class _ActiveNativeCurve:
     def __init__(
         self,
@@ -598,7 +601,7 @@ class ActiveILCreater:
                 xref_id=xref_id,
             ),
             pdf_font_char_bounding_box=[],
-            **self._compute_font_style_flags(xref_id),
+            **self._compute_font_style_flags(xref_id, font_name),
             ascent=font.ascent,
             descent=font.descent,
         )
@@ -666,7 +669,9 @@ class ActiveILCreater:
             raise TypeError(msg)
         return compute_encoding_length(mupdf=self.mupdf, xref_id=xref_id)
 
-    def _compute_font_style_flags(self, xref_id: int) -> dict[str, bool | None]:
+    def _compute_font_style_flags(
+        self, xref_id: int, font_name: str | None = None
+    ) -> dict[str, bool | None]:
         try:
             if xref_id in self.mupdf_font_map:
                 mupdf_font = self.mupdf_font_map[xref_id]
@@ -687,6 +692,15 @@ class ActiveILCreater:
             italic = None
             monospaced = None
             serif = None
+        # The font program's style bits are unreliable: Word-embedded
+        # Arial-BoldMT reports is_bold=0, and non-embedded fonts have no
+        # program at all. Bold headings then came out in the regular face.
+        # The PostScript name is what every viewer goes by — use it too.
+        style_name = (font_name or "").split("+", 1)[-1].lower()
+        if not bold and _BOLD_NAME.search(style_name):
+            bold = True
+        if not italic and _ITALIC_NAME.search(style_name):
+            italic = True
         return {
             "bold": bold,
             "italic": italic,
