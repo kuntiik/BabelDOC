@@ -1,6 +1,8 @@
 import enum
 import functools
+import json
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -12,6 +14,25 @@ from babeldoc.format.pdf.document_il import il_version_1
 from babeldoc.format.pdf.translation_config import TranslationConfig
 
 logger = logging.getLogger(__name__)
+
+# Optional JSON font map (path in this env var) that maps original font
+# names to look-alike font files, so translated text keeps the document's
+# typeface instead of always falling back to Noto. Format:
+#   {"families": [{"match": "<regex on normalized name>",
+#                  "regular": "/path.ttf", "bold": ..., "italic": ...,
+#                  "bold_italic": ...}, ...]}
+# Names are normalized before matching: subset prefix ("ABCDEF+") dropped,
+# spaces/commas removed, lowercased ("Arial,Bold" -> "arialbold").
+# First matching family wins; missing files are skipped.
+FONT_MAP_ENV = "BABELDOC_FONT_MAP"
+_STYLES = ("regular", "bold", "italic", "bold_italic")
+
+
+def normalize_font_name(name: str | None) -> str:
+    if not name:
+        return ""
+    name = name.split("+", 1)[-1]
+    return re.sub(r"[\s,]", "", name).lower()
 
 
 class PrimaryFontFamily(enum.IntEnum):
@@ -80,6 +101,8 @@ class FontMapper:
                 "encoding_length"
             ]
 
+        self.override_families = self._load_font_map()
+
         self.normal_font_ids: list[str] = font_family["normal"]
         self.script_font_ids: list[str] = font_family["script"]
         self.fallback_font_ids: list[str] = font_family["fallback"]
@@ -115,6 +138,71 @@ class FontMapper:
         self.map_in_type = functools.lru_cache(maxsize=10240, typed=True)(
             self.map_in_type
         )
+
+    def _register_font_file(self, path: Path) -> pymupdf.Font:
+        font_id = path.name
+        if font_id in self.fonts:
+            return self.fonts[font_id]
+        font = pymupdf.Font(fontfile=str(path))
+        font.has_glyph = functools.lru_cache(maxsize=10240, typed=True)(
+            font.has_glyph,
+        )
+        font.char_lengths = functools.lru_cache(maxsize=10240, typed=True)(
+            font.char_lengths,
+        )
+        font.font_id = font_id
+        font.font_path = path
+        # Same units as the bundled metadata (per 1000 em).
+        font.ascent_fontmap = round(font.ascender * 1000)
+        font.descent_fontmap = round(font.descender * 1000)
+        font.encoding_length = 2
+        self.fonts[font_id] = font
+        self.fontid2fontpath[font_id] = path
+        return font
+
+    def _load_font_map(self) -> list[tuple[re.Pattern, dict[str, pymupdf.Font]]]:
+        spec_path = os.environ.get(FONT_MAP_ENV)
+        if not spec_path:
+            return []
+        try:
+            spec = json.loads(Path(spec_path).read_text())
+        except Exception as e:
+            logger.warning("Ignoring font map %s: %s", spec_path, e)
+            return []
+        families = []
+        for family in spec.get("families", []):
+            styles = {}
+            for style in _STYLES:
+                file = family.get(style)
+                if file and Path(file).is_file():
+                    styles[style] = self._register_font_file(Path(file))
+            if styles:
+                families.append((re.compile(family["match"]), styles))
+        return families
+
+    @functools.lru_cache(maxsize=1024)  # noqa: B019 - one mapper per run
+    def _override_family(self, font_name: str) -> dict[str, pymupdf.Font] | None:
+        normalized = normalize_font_name(font_name)
+        for pattern, styles in self.override_families:
+            if pattern.search(normalized):
+                return styles
+        return None
+
+    def _map_override(self, font_name, bold, italic, char_unicode: str):
+        if not self.override_families or not font_name:
+            return None
+        styles = self._override_family(font_name)
+        if not styles:
+            return None
+        wanted = ("bold_" if bold else "") + ("italic" if italic else "")
+        wanted = wanted.rstrip("_") or "regular"
+        current_char = ord(char_unicode)
+        # Prefer the exact style; degrade italic before bold, then regular.
+        for style in (wanted, "bold" if bold else "regular", "regular"):
+            font = styles.get(style)
+            if font is not None and font.has_glyph(current_char):
+                return font
+        return None
 
     def has_char(self, char_unicode: str):
         if len(char_unicode) != 1:
@@ -170,6 +258,12 @@ class FontMapper:
                 f"Char unicode: {char_unicode}. ",
             )
             return None
+
+        override = self._map_override(
+            getattr(original_font, "name", None), bold, italic, char_unicode
+        )
+        if override is not None:
+            return override
 
         if self.primary_font_family == PrimaryFontFamily.SERIF:
             serif = True
