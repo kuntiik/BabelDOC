@@ -490,8 +490,13 @@ def reproduce_one_font(doc, index):
         ms = doc.xref_stream(mi)
         fs = doc.xref_stream(to_int(ff[1]))
         cmap = parse_tounicode_cmap(ms)
-        used = parse_truetype_data(fs)
-        text = make_tounicode(cmap, used)
+        # Whitespace glyphs never have contours, so an outline-based "in use"
+        # test drops them and extractors then return the raw glyph id (e.g.
+        # U+0003 for space): copy/paste and search lose every word break.
+        used = set(parse_truetype_data(fs)) | {
+            glyph for glyph, code in cmap.items() if chr(code).isspace()
+        }
+        text = make_tounicode(cmap, sorted(used))
         doc.update_stream(mi, bytes(text, "U8"))
 
 
