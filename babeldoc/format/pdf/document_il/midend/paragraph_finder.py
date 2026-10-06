@@ -313,10 +313,16 @@ class ParagraphFinder:
 
     def _set_paragraph_render_order(self, page: Page):
         """
-        设置段落的 renderorder 为段落所有组成部分中 renderorder 最小的值
+        Set the paragraph's render order to the LATEST of its parts.
+
+        Upstream used the earliest. A paragraph spanning several lines that
+        each sit on their own background fill (e.g. a shaded two-line
+        header: fill, line 1, fill, line 2) then draws all its text before
+        the second fill, which paints over line 2. Drawing at the latest
+        order keeps text above every background it originally sat on.
         """
         for paragraph in page.pdf_paragraph:
-            min_render_order = 9999999999999999
+            render_order_found = None
 
             # 遍历段落的所有组成部分
             for composition in paragraph.pdf_paragraph_composition:
@@ -327,13 +333,13 @@ class ParagraphFinder:
                             hasattr(char, "render_order")
                             and char.render_order is not None
                         ):
-                            min_render_order = min(min_render_order, char.render_order)
+                            render_order_found = max(render_order_found or char.render_order, char.render_order)
 
                 # 检查单个字符
                 elif composition.pdf_character:
                     char = composition.pdf_character
                     if hasattr(char, "render_order") and char.render_order is not None:
-                        min_render_order = min(min_render_order, char.render_order)
+                        render_order_found = max(render_order_found or char.render_order, char.render_order)
 
                 # 检查公式中的字符
                 elif composition.pdf_formula:
@@ -342,11 +348,11 @@ class ParagraphFinder:
                             hasattr(char, "render_order")
                             and char.render_order is not None
                         ):
-                            min_render_order = min(min_render_order, char.render_order)
+                            render_order_found = max(render_order_found or char.render_order, char.render_order)
 
             # 如果找到了有效的 renderorder，设置段落的 renderorder
-            if min_render_order != 9999999999999999:
-                paragraph.render_order = min_render_order
+            if render_order_found is not None:
+                paragraph.render_order = render_order_found
 
     def is_isolated_formula(self, char: PdfCharacter):
         return char.char_unicode in (
