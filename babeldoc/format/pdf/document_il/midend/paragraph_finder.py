@@ -1,6 +1,7 @@
 import logging
 import random
 import re
+import statistics
 
 import numpy as np
 
@@ -846,6 +847,53 @@ class ParagraphFinder:
             return (line_widths[mid - 1] + line_widths[mid]) / 2
         return line_widths[mid]
 
+    @staticmethod
+    def _is_list_item_start(compositions, j: int) -> bool:
+        """Does line j start a new list item inside a merged paragraph?
+
+        The layout model often returns a whole list as one box. Kept as one
+        paragraph, the items are translated and re-flowed together: item
+        breaks vanish and bullets drawn separately (PowerPoint image bullets)
+        end up next to the wrong text or orphaned.
+        """
+        cur = compositions[j].pdf_line
+        prev = compositions[j - 1].pdf_line
+        if not cur or not prev or not cur.box or not prev.box:
+            return False
+        chars = [c for c in cur.pdf_character if c.char_unicode.strip()]
+        if not chars:
+            return False
+        sizes = [c.pdf_style.font_size for c in chars if c.pdf_style and c.pdf_style.font_size]
+        size = statistics.median(sizes) if sizes else 10.0
+
+        # "– item" / "- item": a dash followed by a visible gap (a dash that
+        # merely wrapped to the line start is followed directly by a word).
+        first = chars[0]
+        if first.char_unicode in "–—-" and len(chars) > 1:
+            if chars[1].box.x - first.box.x2 > 0.25 * size:
+                return True
+
+        # Hanging indent: an item's first line starts left of the previous
+        # item's continuation lines. Skip j == 1 so a normal first-line
+        # indent (line 1 right of line 2) never splits.
+        if j >= 2 and cur.box.x < prev.box.x - 0.8 * size:
+            return True
+
+        # Paragraph spacing: a gap well above the paragraph's line pitch.
+        lines = [
+            c.pdf_line.box for c in compositions if c.pdf_line and c.pdf_line.box
+        ]
+        pitches = [a.y - b.y for a, b in zip(lines, lines[1:]) if a.y - b.y > 0]
+        # PowerPoint "space before" on bullets is modest (21.6pt pitch inside
+        # an item vs 27.4pt between items), so the ratio is low; the absolute
+        # extra gap guards against ordinary line-spacing jitter.
+        if len(pitches) >= 2:
+            pitch = prev.box.y - cur.box.y
+            median = statistics.median(pitches)
+            if pitch > 1.2 * median and pitch - median > 0.3 * size:
+                return True
+        return False
+
     def process_independent_paragraphs(
         self,
         paragraphs: list[PdfParagraph],
@@ -908,7 +956,7 @@ class ParagraphFinder:
                     and (chars := line.pdf_character)
                     and (char := chars[0])
                     and is_bullet_point(char)
-                ):
+                ) or self._is_list_item_start(paragraph.pdf_paragraph_composition, j):
                     # 创建新的段落
                     new_paragraph = PdfParagraph(
                         box=Box(0, 0, 0, 0),  # 临时边界框
